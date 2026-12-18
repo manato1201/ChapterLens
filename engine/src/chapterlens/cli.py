@@ -264,6 +264,12 @@ def main(argv: list[str] | None = None) -> int:
     from . import cli_tools
 
     cli_tools.register(sub)
+    from . import cli_chat
+
+    cli_chat.register(sub)
+    from . import cli_review
+
+    cli_review.register(sub)
 
     args = parser.parse_args(argv)
     if args.command == "eval" and not args.detector:

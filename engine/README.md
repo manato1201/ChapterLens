@@ -17,6 +17,8 @@
 | ダイジェスト(重要区間) | `digest` `digest-eval` | 動画は切り出さない |
 | ライブの再生・評価 | `live` `live-eval` | 暫定 → 確定 |
 | 書き出し(自分の動画だけ) | `export edl\|chapters-edl\|subtitles\|video\|short` | `--own` が要る |
+| 配信中のチャット件数の記録 | `chat add\|watch\|record\|show` | 件数と時刻だけ。YouTube の API キーが要る。下の「チャット件数の記録」 |
+| ダイジェストの当たり率の測定 | `review make\|score\|clips` | 下の「ダイジェストの測定」 |
 | 記憶へ(DevRAG の任意の namespace) | `rag-export` | 題名・時刻だけ。**既定はプレビュー**、`--send` で送る。鍵は環境変数 |
 | 題名・大見出し(ローカル LLM) | `POST /v1/title`・`POST /v1/sections`・`admin llm on\|off` | 既定は**無効**。窓口(LocalLLMHarness)は loopback だけ。下の「題名・大見出し」 |
 
@@ -113,6 +115,37 @@ uv run python -m chapterlens rag-export segments.json --namespace shared:video-n
 ```
 
 動画を触る `video` / `short` は、**`--own`(自分の動画・許諾済みの素材)が無いと動かない**。入力はこの PC のファイルだけ(URL は拒否)。CLI だけで、HTTP・拡張には出していない。要 `ffmpeg`。
+
+## チャット件数の記録
+
+配信中のチャットの件数を 30 秒ごとに数える。**本文・投稿者は残さない**。保存先は `~/.chapterlens/chat/`(30 日で削除)。
+
+**規約の注意(個人利用として本人が了承して使う)**: [YouTube API Services Developer Policies](https://developers.google.com/youtube/terms/developer-policies) の III.E.4.h は、API のデータから新しい指標を作ることを禁じている。件数の集計はこれに当たりうる(例外は監査を受けた開発者のみ)。違反と判断されると、API の割当の削減や停止がありうる。件数は公開・共有しない。
+
+```bash
+# API キーは環境変数 CHAPTERLENS_YT_KEY に入れる(引数やファイルに書かない)
+uv run python -m chapterlens chat add @ハンドル          # 見張るチャンネル
+uv run python -m chapterlens chat watch                  # 配信が始まったら数える(Ctrl+C で終了)
+uv run python -m chapterlens chat record <URL か ID>     # 配信中の 1 本だけ数える
+uv run python -m chapterlens chat show <URL か ID>       # 件数の多い 30 秒を表示
+```
+
+- **PC が起きていて、コマンドが動いている間だけ**数える。数えられなかった時間は「記録なし」になる(0 件とは区別)。
+- API の使用量: 配信 1 本につき 1 時間あたり約 600 単位。1 日の上限は既定 8,000(`--limit`)。5 時間の配信 1 本で約 3,000。
+- 見張りの探索にも使う(チャンネル N 件で 1 日およそ 288×(N+1) 単位)。
+- 見張り(`watch`)は、アップロード一覧の新しい 5 本から配信中のものを探す。配信中の枠がそこに出るかは公式に記載がないので、出ないときは `record` を使う。
+
+## ダイジェストの測定
+
+いまのダイジェストがどの程度当たるかを、同じ長さの区間を字幕を見ずに散らした場合(`random`)と比べて測る。動画は取得しない。
+
+```bash
+uv run python -m chapterlens review make captions.json3 --video-id <ID> --out results/digest-eval   # 方法を伏せた採点表(HTML)
+uv run python -m chapterlens review score results/digest-eval/<ID>.json <ID>.answers.json          # 当たり率
+uv run python -m chapterlens review clips captions.json3 clip.json3 --review results/digest-eval/<ID>.json   # 切り抜きに使われた所の収録率
+```
+
+字幕・採点・動画 ID は `results/`(git の対象外)に置く。
 
 ## 実測の要約
 
