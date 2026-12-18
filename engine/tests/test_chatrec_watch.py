@@ -82,7 +82,8 @@ def test_starts_one_session_per_live_video_and_skips_upcoming_and_vod(tmp_path):
     w = watcher(tmp_path, yt)
     w.tick(at(0))
     assert [(x["video_id"], x["state"]) for x in w.status()] == [
-        ("live_123456", "recording")
+        ("live_123456", "recording"),
+        ("soon_123456", "skipped"),
     ]
     w.tick(at(300))
     assert (
@@ -251,3 +252,46 @@ def test_a_failing_disk_does_not_stop_the_recording(tmp_path, monkeypatch):
     monkeypatch.setattr(chatlog.os, "replace", real)
     w.close(at(62))
     assert (tmp_path / "live_123456.json").exists()
+
+
+def rows(w):
+    return [(x["video_id"], x["state"], x["reason"]) for x in w.status()]
+
+
+def test_upcoming_stream_found_by_watch_is_shown_until_it_starts(tmp_path):
+    yt = FakeYt({"@a": [detail("soon_123456", start=None)]})
+    w = watcher(tmp_path, yt)
+    w.tick(at(0))
+    assert rows(w) == [("soon_123456", "skipped", "upcoming")]
+    yt.videos["@a"] = [detail("soon_123456")]
+    w.tick(at(300))
+    assert rows(w) == [("soon_123456", "recording", "")]
+
+
+def test_upcoming_stream_that_ended_unseen_leaves_the_status(tmp_path):
+    yt = FakeYt({"@a": [detail("soon_123456", start=None)]})
+    w = watcher(tmp_path, yt)
+    w.tick(at(0))
+    yt.videos["@a"] = [detail("soon_123456", chat=None, end=at(100))]
+    w.tick(at(300))
+    assert rows(w) == []
+
+
+def test_recording_stopped_by_the_daily_limit_stays_in_the_status(tmp_path):
+    class Spent(FakeYt):
+        def chat_page(self, chat_id, token):
+            if self.n:
+                self.units_used += COST["liveChat/messages"]
+                raise YtError("quotaExceeded", 403)
+            return super().chat_page(chat_id, token)
+
+    yt = Spent({"@a": [detail("live_123456")]})
+    w = watcher(tmp_path, yt)
+    w.tick(at(0))
+    w.tick(at(30))
+    assert rows(w) == [("live_123456", "quota", "")]
+    w.tick(at(300))  # 同じ日は見つけ直せないが、止まっていることは残る
+    assert rows(w) == [("live_123456", "quota", "")]
+    yt.n = 0
+    w.tick(at(86400))  # 翌日は再開する
+    assert rows(w) == [("live_123456", "recording", "")]

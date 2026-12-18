@@ -184,6 +184,7 @@ class Watcher:
         self._skipped: dict[str, tuple[str, str]] = {}  # 動画 → (チャンネル, 理由)
         self._ended: set[str] = set()  # 終わった配信・普通の動画。二度と問い合わせない
         self._paused: set[str] = set()  # 上限で止めている記録
+        self._stopped: dict[str, str] = {}  # API の上限で打ち切った動画 → チャンネル(再開できるまで表示に残す)
         self._saved: dict[str, datetime] = {}
         self._unsaved: set[str] = set()  # 保存に失敗して、次にやり直す記録
         self._next_discover: datetime | None = None
@@ -239,9 +240,14 @@ class Watcher:
         video_id, channel = d["video_id"], d["channel_id"]
         live = d["actual_start"] is not None and d["actual_end"] is None
         if not live:
-            if d["actual_end"] is not None or d["scheduled_start"] is None:
+            upcoming = d["actual_end"] is None and d["scheduled_start"] is not None
+            if not upcoming:
                 self._ended.add(video_id)
-            if video_id in self.videos:
+                self._stopped.pop(video_id, None)
+                self._skipped.pop(video_id, None)
+            if upcoming:
+                self._skipped[video_id] = (channel, "upcoming")
+            elif video_id in self.videos:
                 self._skipped[video_id] = (channel, "not live")
             return
         if not d["chat_id"]:
@@ -256,6 +262,7 @@ class Watcher:
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
             log = ChatLog(video_id, channel, d["actual_start"])
         self._skipped.pop(video_id, None)
+        self._stopped.pop(video_id, None)
         self._channel_of[video_id] = channel
         self.sessions[video_id] = Session(self.yt, d, log, now, min_wait_s=self.min_wait_s)
 
@@ -296,6 +303,7 @@ class Watcher:
                 stored = self._save(video_id, now)
             if session.reason == "quota" and stored:  # 日が変わったら、見つけ直して再開できるようにする
                 del self.sessions[video_id]
+                self._stopped[video_id] = self._channel_of[video_id]
 
         wakes = [self._next_discover]
         for video_id, session in self.sessions.items():
@@ -312,6 +320,7 @@ class Watcher:
             state = "done" if s.done else "quota" if video_id in self._paused else "recording"
             reason = "保存に失敗(次の回でやり直す)" if video_id in self._unsaved else s.reason
             out.append({"video_id": video_id, "channel": self._channel_of[video_id], "state": state, "reason": reason})
+        out += [{"video_id": v, "channel": c, "state": "quota", "reason": ""} for v, c in self._stopped.items()]
         out += [{"video_id": v, "channel": c, "state": "skipped", "reason": r} for v, (c, r) in self._skipped.items()]
         return out
 

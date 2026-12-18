@@ -25,7 +25,8 @@ TOP_PEAKS = 10
 _CHANNEL = re.compile(r"@[\w.\-·]{3,60}|UC[A-Za-z0-9_-]{22}")
 _STATE = {"recording": "記録中", "done": "終了", "quota": "1 日の上限で一時停止", "skipped": "記録しない", "error": "失敗"}
 _REASON = {"ended": "配信が終わりました", "disabled": "チャットが無効です", "no chat": "チャットがありません",
-           "not live": "配信中ではありません", "not found": "動画が見つかりません"}
+           "not live": "配信中ではありません", "not found": "動画が見つかりません",
+           "upcoming": "配信予定"}
 
 
 def chat_dir() -> Path:
