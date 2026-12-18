@@ -76,3 +76,11 @@ def test_common_japanese_filler_does_not_make_an_unrelated_clip_match():
     stream = japanese_talk(1)
     assert locate(stream, japanese_talk(2, seconds=90)) == []
     assert [round(f["start_s"]) for f in locate(stream, cut(stream, 600, 690))] == [600, 630, 660]
+
+
+def test_one_lucky_piece_does_not_make_a_stream_the_source():
+    stream = talk(1)
+    clip = cut(stream, 600, 630) + [Cue(c.start_s + 30, c.end_s + 30, c.text) for c in talk(99, seconds=90)]
+    assert locate(stream, clip) == []  # 4 片のうち 1 片しか合わない
+    mostly = cut(stream, 600, 690) + [Cue(c.start_s + 90, c.end_s + 90, c.text) for c in talk(99, seconds=30)]
+    assert [round(f["start_s"]) for f in locate(stream, mostly)] == [600, 630, 660]

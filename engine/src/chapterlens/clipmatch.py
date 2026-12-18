@@ -2,9 +2,10 @@
 
 切り抜きを 30 秒ごとに分けて別々に探す(順番の入れ替えや、一部だけの利用があるため)。
 似ている度合いは、語の数のベクトルの余弦。どの場面にも出る言葉(です・ます など)は、配信の中での珍しさ(IDF)で軽くする。
-min_score 未満は「見つからない」にする。しきい値は日本語の配信 26 本で測った値: 30 秒の 1 片で、無関係な配信を
-「見つかった」とするのは 0.3%、同じ配信で文字の 15% が崩れた場合に正しい場所を見つけるのは 98%
-(重みを付けない場合は、しきい値 0.35 で無関係の 23% が通った)。
+min_score 未満の片は捨て、合った片が少なすぎる(3 片か全体の 2 割に届かない)ときは、この配信は元ではないとする。
+
+しきい値は、本物の切り抜き 4 本と元配信で測った値(2026-12-19): 30 秒の 1 片の似ている度合いは、元配信で中央値 0.61〜0.75、
+無関係の配信で 0.08〜0.14(まれに 0.78 まで出るので、1 片だけでは判断しない)。
 """
 
 from __future__ import annotations
@@ -17,7 +18,9 @@ from .digest import _merge
 from .text import term_counts
 
 WINDOW_S = 30.0
-MIN_SCORE = 0.25
+MIN_SCORE = 0.45
+MIN_PIECES = 3  # この数か全体の 2 割の、多いほうが合って初めて「元の配信」とする(片が少なければ全部)
+MIN_SHARE = 0.2
 MIN_TERMS = 5  # これより少ない言葉の部分は、偶然の一致が多いので探さない
 
 
@@ -77,6 +80,7 @@ def locate(stream: list[Cue], clip: list[Cue], window_s: float = WINDOW_S, min_s
     for cue in clip:
         pieces.setdefault(int((cue.start_s - origin) // window_s), []).append(cue)
     found = []
+    searched = 0
     for k in sorted(pieces):
         cues = pieces[k]
         query = Counter()
@@ -84,12 +88,14 @@ def locate(stream: list[Cue], clip: list[Cue], window_s: float = WINDOW_S, min_s
             query.update(term_counts(c.text))
         if sum(query.values()) < MIN_TERMS:
             continue
+        searched += 1
         start, similarity = _best(starts, counts, query, window_s, idf, unseen)
         if similarity < min_score:
             continue
         length = max(c.end_s for c in cues) - min(c.start_s for c in cues)
         found.append({"start_s": start, "end_s": start + min(window_s, length), "score": round(min(1.0, similarity), 3)})
-    return found
+    needed = min(searched, max(MIN_PIECES, math.ceil(searched * MIN_SHARE)))
+    return found if found and len(found) >= needed else []
 
 
 def coverage(found: list[dict], spans: list[dict]) -> float | None:
