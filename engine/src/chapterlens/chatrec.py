@@ -87,7 +87,7 @@ class Session:
         self._last_ok = now
         self.next_at = now + timedelta(seconds=max(page["wait_s"], self.min_wait_s))
         if page["offline"]:
-            self._finish("ended", now)
+            self._finish("ended", now, missed=resync)  # 離れていた間に終わったなら「最後まで」ではない
 
     def _failed(self, e: YtError, now: datetime) -> None:
         missed = bool(self._backoff) or (now - self.next_at).total_seconds() >= LATE_S
@@ -190,6 +190,7 @@ class Watcher:
         self._next_discover: datetime | None = None
         self._purged: datetime | None = None
         self._resolved = False
+        self._limited = False  # 上限で、配信を探せていない
 
     def _spend(self, cost: int, now: datetime, call, *args):
         if not self.quota.allows(cost, now):
@@ -217,12 +218,14 @@ class Watcher:
         return [v for v in dict.fromkeys(found) if v not in self.sessions and v not in self._ended]
 
     def _discover(self, now: datetime) -> None:
+        self._limited = False
         try:
             ids = self._candidates(now)
             details = []
             if ids:
                 details = self._spend(COST["videos"] * ((len(ids) + 49) // 50), now, self.yt.live_details, ids)
         except _OverLimit:
+            self._limited = True
             return
         except YtError as e:
             if not _transient(e):  # 直接指定の動画は、直らない失敗なら待たない
@@ -240,15 +243,15 @@ class Watcher:
         video_id, channel = d["video_id"], d["channel_id"]
         live = d["actual_start"] is not None and d["actual_end"] is None
         if not live:
-            upcoming = d["actual_end"] is None and d["scheduled_start"] is not None
-            if not upcoming:
-                self._ended.add(video_id)
-                self._stopped.pop(video_id, None)
-                self._skipped.pop(video_id, None)
-            if upcoming:
+            if d["actual_end"] is None and d["scheduled_start"] is not None:  # 配信予定: 次もまた確かめる
                 self._skipped[video_id] = (channel, "upcoming")
-            elif video_id in self.videos:
+                return
+            self._ended.add(video_id)
+            self._stopped.pop(video_id, None)
+            if video_id in self.videos:
                 self._skipped[video_id] = (channel, "not live")
+            else:
+                self._skipped.pop(video_id, None)
             return
         if not d["chat_id"]:
             self._skipped[video_id] = (channel, "no chat")
@@ -259,23 +262,22 @@ class Watcher:
             return
         try:
             log = ChatLog.load(path)
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (OSError, ValueError):
             log = ChatLog(video_id, channel, d["actual_start"])
         self._skipped.pop(video_id, None)
         self._stopped.pop(video_id, None)
         self._channel_of[video_id] = channel
         self.sessions[video_id] = Session(self.yt, d, log, now, min_wait_s=self.min_wait_s)
 
-    def _save(self, video_id: str, now: datetime) -> bool:
+    def _save(self, video_id: str, now: datetime) -> None:
         """保存できなくても記録は続ける(次の回でやり直す)。"""
         try:
             self.sessions[video_id].log.save(self.root, now=now)
         except OSError:
             self._unsaved.add(video_id)
-            return False
+            return
         self._unsaved.discard(video_id)
         self._saved[video_id] = now
-        return True
 
     def tick(self, now: datetime) -> datetime:
         if self._purged is None or now - self._purged >= timedelta(days=1):
@@ -285,23 +287,13 @@ class Watcher:
             self._discover(now)
             self._next_discover = now + self.discover_every
         for video_id, session in list(self.sessions.items()):
-            if session.done:
-                if video_id in self._unsaved:
-                    self._save(video_id, now)
-                continue
-            if now < session.next_at:
-                continue
-            try:
-                self._spend(COST["liveChat/messages"], now, session.step, now)
-            except _OverLimit:
-                self._paused.add(video_id)
-                continue
-            self._paused.discard(video_id)
-            saved = self._saved.get(video_id)
-            stored = True
-            if session.done or saved is None or video_id in self._unsaved or (now - saved).total_seconds() >= SAVE_EVERY_S:
-                stored = self._save(video_id, now)
-            if session.reason == "quota" and stored:  # 日が変わったら、見つけ直して再開できるようにする
+            if not session.done:
+                if now >= session.next_at:
+                    self._poll(video_id, session, now)
+            elif video_id in self._unsaved:
+                self._save(video_id, now)
+            # 上限で打ち切った記録は、書けたら手放す(日が変わったら、見つけ直して再開する)
+            if session.reason == "quota" and video_id not in self._unsaved:
                 del self.sessions[video_id]
                 self._stopped[video_id] = self._channel_of[video_id]
 
@@ -310,6 +302,22 @@ class Watcher:
             if not session.done:
                 wakes.append(now + timedelta(seconds=SAVE_EVERY_S) if video_id in self._paused else session.next_at)
         return max(min(wakes), now + timedelta(seconds=1))
+
+    def _poll(self, video_id: str, session: Session, now: datetime) -> None:
+        """1 回問い合わせて、必要なら保存する。"""
+        try:
+            self._spend(COST["liveChat/messages"], now, session.step, now)
+        except _OverLimit:
+            if video_id not in self._paused or video_id in self._unsaved:  # 止まる前に、数えた分を書く
+                self._save(video_id, now)
+            self._paused.add(video_id)
+            return
+        self._paused.discard(video_id)
+        if session.reason == "quota":  # API が上限と言った: 手元の数に関係なく、この日はもう問い合わせない
+            self.quota.add(self.quota.limit, now)
+        saved = self._saved.get(video_id)
+        if session.done or saved is None or video_id in self._unsaved or (now - saved).total_seconds() >= SAVE_EVERY_S:
+            self._save(video_id, now)
 
     def finished(self) -> bool:
         return not self.channels and self._resolved and all(s.done for s in self.sessions.values())
@@ -322,11 +330,15 @@ class Watcher:
             out.append({"video_id": video_id, "channel": self._channel_of[video_id], "state": state, "reason": reason})
         out += [{"video_id": v, "channel": c, "state": "quota", "reason": ""} for v, c in self._stopped.items()]
         out += [{"video_id": v, "channel": c, "state": "skipped", "reason": r} for v, (c, r) in self._skipped.items()]
+        if self._limited and not self.sessions and not self._stopped:  # 何も出ないまま待っているように見せない
+            waiting = [(v, "") for v in self.videos] + [("", c) for c in self.channels]
+            out += [{"video_id": v, "channel": c, "state": "quota", "reason": ""} for v, c in waiting]
         return out
 
     def close(self, now: datetime) -> None:
         for video_id in self.sessions:
-            if not self._save(video_id, now):
+            self._save(video_id, now)
+            if video_id in self._unsaved:
                 print(f"エラー: {video_id} の記録を保存できませんでした", file=sys.stderr)
 
 

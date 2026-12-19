@@ -182,3 +182,11 @@ def test_stopping_after_failures_leaves_a_gap():
     s.step(at(30))
     s.step(at(90))
     assert s.reason == "quota" and log.gaps == [[0, 90]]
+
+
+def test_offline_page_after_sleeping_is_not_reported_as_complete():
+    _, log, s = make(page(("m1", 10)), page(offline=True))
+    s.step(at(0))
+    s.step(at(3600))  # 寝ていた間に配信が終わった
+    assert s.done and s.reason == "ended" and not log.complete
+    assert log.gaps == [[0.0, 3600.0]]

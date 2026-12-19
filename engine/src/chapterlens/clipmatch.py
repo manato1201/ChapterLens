@@ -24,7 +24,7 @@ MIN_SHARE = 0.2
 MIN_TERMS = 5  # これより少ない言葉の部分は、偶然の一致が多いので探さない
 
 
-def _windows(starts: list[float], counts: list[Counter], window_s: float):
+def _windows(starts: list[float], window_s: float):
     """字幕の開始時刻ごとにずらした窓。(開始時刻, 入る字幕の番号の範囲)"""
     j = 0
     for i, start in enumerate(starts):
@@ -36,7 +36,7 @@ def _windows(starts: list[float], counts: list[Counter], window_s: float):
 def _idf(starts: list[float], counts: list[Counter], window_s: float) -> tuple[dict[str, float], float]:
     """語ごとの重み(配信の窓のうち、何割に出るか)。配信に無い語の重みも返す。"""
     df: Counter = Counter()
-    for _, i, j in _windows(starts, counts, window_s):
+    for _, i, j in _windows(starts, window_s):
         df.update(set().union(*counts[i:j]))
     n = len(starts)
     return {t: math.log((n + 1) / (k + 1)) for t, k in df.items()}, math.log(n + 1)
@@ -51,7 +51,7 @@ def _best(starts: list[float], counts: list[Counter], query: Counter, window_s: 
     norm2 = 0.0
     added = 0
     best = (0.0, 0.0)
-    for start, i, j in _windows(starts, counts, window_s):
+    for start, i, j in _windows(starts, window_s):
         while added < j:
             for t, c in counts[added].items():
                 norm2 += idf[t] ** 2 * (2 * window[t] * c + c * c)

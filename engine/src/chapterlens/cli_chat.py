@@ -17,6 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .chatlog import BUCKET_S, ChatLog, check_video_id, write_json
 from .chatrec import DAILY_LIMIT, MIN_WAIT_S, Quota, Watcher, run
+from .review import hms
 from .ytapi import YouTube
 
 KEY_ENV_DEFAULT = "CHAPTERLENS_YT_KEY"
@@ -48,11 +49,17 @@ def video_id_of(text: str) -> str:
 
 
 def _channels() -> list[str]:
+    """見張るチャンネル。一覧が壊れていたら ValueError(黙って上書きしない)。"""
+    path = chat_dir() / "channels.json"
     try:
-        data = json.loads((chat_dir() / "channels.json").read_text(encoding="utf-8"))
-        return [str(c) for c in data]
+        data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return []
+    except ValueError:
+        data = None
+    if not isinstance(data, list) or not all(isinstance(c, str) for c in data):
+        raise ValueError(f"チャンネルの一覧が壊れています。直すか消してください: {path}")
+    return data
 
 
 def _error(message: str) -> int:
@@ -61,7 +68,10 @@ def _error(message: str) -> int:
 
 
 def _cmd_edit(args: argparse.Namespace) -> int:
-    channels = _channels()
+    try:
+        channels = _channels()
+    except (OSError, ValueError) as e:
+        return _error(str(e))
     if args.chat_command == "list":
         for c in channels:
             print(c)
@@ -101,9 +111,9 @@ def _cmd_record(args: argparse.Namespace) -> int:
     single = args.chat_command == "record"
     try:
         videos = [video_id_of(args.video)] if single else []
-    except ValueError as e:
+        channels = [] if single else _channels()
+    except (OSError, ValueError) as e:
         return _error(str(e))
-    channels = [] if single else _channels()
     interval = args.interval if single else MIN_WAIT_S
     if interval < MIN_INTERVAL_S:
         return _error(f"--interval は {MIN_INTERVAL_S:.0f} 秒以上です")
@@ -120,18 +130,13 @@ def _cmd_record(args: argparse.Namespace) -> int:
     return 1 if single and not watcher.sessions else 0
 
 
-def _hms(seconds: float) -> str:
-    s = int(seconds)
-    return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
-
-
 def _cmd_show(args: argparse.Namespace) -> int:
     try:
         video_id = video_id_of(args.video)
         log = ChatLog.load((Path(args.out) if args.out else chat_dir()) / f"{video_id}.json")
     except FileNotFoundError:
         return _error("この動画の記録がありません")
-    except (OSError, ValueError, KeyError, TypeError) as e:
+    except (OSError, ValueError) as e:
         return _error(str(e))
     counts = log.counts()
     total = sum(c or 0 for c in counts)
@@ -140,9 +145,9 @@ def _cmd_show(args: argparse.Namespace) -> int:
     peaks = sorted((i for i, c in enumerate(counts) if c), key=lambda i: (-counts[i], i))[:TOP_PEAKS]
     for i in peaks:
         sec = i * BUCKET_S
-        print(f"{_hms(sec)}  {counts[i]} 件  https://youtu.be/{video_id}?t={sec}")
+        print(f"{hms(sec)}  {counts[i]} 件  https://youtu.be/{video_id}?t={sec}")
     if log.gaps:
-        print("記録なし(0 件ではありません): " + "、".join(f"{_hms(a)}〜{_hms(b)}" for a, b in log.gaps))
+        print("記録なし(0 件ではありません): " + "、".join(f"{hms(a)}〜{hms(b)}" for a, b in log.gaps))
     return 0
 
 

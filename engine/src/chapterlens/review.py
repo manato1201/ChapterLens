@@ -57,7 +57,8 @@ def score(methods: dict[str, list[dict]], items: list[dict], answers: dict[str, 
     return out
 
 
-def _hms(seconds: float) -> str:
+def hms(seconds: float) -> str:
+    """秒を H:MM:SS にする。"""
     s = int(seconds)
     return f"{s // 3600}:{s % 3600 // 60:02d}:{s % 60:02d}"
 
@@ -120,7 +121,7 @@ def render_html(video_id: str, items: list[dict]) -> str:
     for item in items:
         start, end, name = int(item["start_s"]), item["end_s"], html.escape(item["id"])
         rows.append(
-            f'<li><a href="https://youtu.be/{video_id}?t={start}" target="clplayer">{_hms(start)} 〜 {_hms(end)}</a>'
+            f'<li><a href="https://youtu.be/{video_id}?t={start}" target="clplayer">{hms(start)} 〜 {hms(end)}</a>'
             f"<span>約 {round(end - item['start_s'])} 秒</span>"
             f'<label><input type="radio" name="{name}" value="1"> 価値あり</label>'
             f'<label><input type="radio" name="{name}" value="0"> なし</label></li>'

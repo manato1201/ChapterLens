@@ -94,3 +94,21 @@ def test_show_without_a_record(capsys):
     assert main(["chat", "show", VID]) == 1
     assert "記録がありません" in capsys.readouterr().err
     assert main(["chat", "show", "../x"]) == 1
+
+
+@pytest.mark.parametrize("broken", ["{", '{"a": 1}', "[1, 2]"])
+def test_broken_channel_list_is_an_error_not_a_traceback(home, capsys, broken):
+    (home / "chat").mkdir()
+    (home / "chat" / "channels.json").write_text(broken, encoding="utf-8")
+    assert main(["chat", "list"]) == 1
+    assert "channels.json" in capsys.readouterr().err
+
+
+def test_show_with_a_broken_record_is_an_error_not_a_traceback(home, capsys):
+    ChatLog(VID, "UC1", T0).save(home / "chat", now=T0)
+    path = home / "chat" / f"{VID}.json"
+    data = json.loads(path.read_text("utf-8"))
+    data["buckets"] = [1, 2]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    assert main(["chat", "show", VID]) == 1
+    assert "エラー" in capsys.readouterr().err

@@ -26,6 +26,13 @@ def check_video_id(video_id: str) -> str:
     return video_id
 
 
+def _aware(text: str) -> datetime:
+    at = datetime.fromisoformat(text)
+    if at.tzinfo is None:
+        raise ValueError(f"時間帯の無い時刻です: {text}")
+    return at
+
+
 def write_json(path: Path, data) -> None:
     """一時ファイルに書いてから置き換える(途中で止まっても、前の内容が残る)。
 
@@ -111,15 +118,19 @@ class ChatLog:
 
     @classmethod
     def load(cls, path: Path) -> "ChatLog":
+        """読めなければ OSError、記録の形でなければ ValueError。"""
         data = json.loads(Path(path).read_text(encoding="utf-8"))
         if not isinstance(data, dict) or data.get("schema") != SCHEMA:
             raise ValueError("チャット件数の記録ではありません")
-        log = cls(data["video_id"], data["channel_id"], datetime.fromisoformat(data["actual_start"]))
-        log.buckets = {int(i): int(n) for i, n in data["buckets"].items()}
-        log.gaps = [[float(a), float(b)] for a, b in data["gaps"]]
-        log.complete = bool(data["complete"])
-        log.last_at = datetime.fromisoformat(data["last_at"]) if data["last_at"] else None
-        log.fetched_at = datetime.fromisoformat(data["fetched_at"])
+        try:
+            log = cls(data["video_id"], data["channel_id"], _aware(data["actual_start"]))
+            log.buckets = {int(i): int(n) for i, n in data["buckets"].items()}
+            log.gaps = [[float(a), float(b)] for a, b in data["gaps"]]
+            log.complete = bool(data["complete"])
+            log.last_at = _aware(data["last_at"]) if data["last_at"] else None
+            log.fetched_at = _aware(data["fetched_at"])
+        except (KeyError, TypeError, AttributeError) as e:
+            raise ValueError(f"チャット件数の記録が壊れています({type(e).__name__}: {e})") from e
         return log
 
 
@@ -133,6 +144,6 @@ def purge_old(root: Path, now: datetime, days: int = KEEP_DAYS) -> int:
             if now - log.fetched_at > timedelta(days=days):
                 path.unlink()
                 removed += 1
-        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        except (OSError, ValueError):
             continue
     return removed

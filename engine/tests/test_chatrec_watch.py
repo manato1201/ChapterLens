@@ -1,6 +1,7 @@
 import json
 from datetime import datetime, timedelta, timezone
 
+import pytest
 from chapterlens.chatlog import ChatLog
 from chapterlens.chatrec import Quota, Watcher, run
 from chapterlens.ytapi import COST, YtError
@@ -295,3 +296,71 @@ def test_recording_stopped_by_the_daily_limit_stays_in_the_status(tmp_path):
     yt.n = 0
     w.tick(at(86400))  # 翌日は再開する
     assert rows(w) == [("live_123456", "recording", "")]
+
+
+class SpentChat(FakeYt):
+    """1 回目の問い合わせのあと、チャットの取得が API の上限で断られる。"""
+
+    def chat_page(self, chat_id, token):
+        if self.n:
+            self.units_used += COST["liveChat/messages"]
+            self.calls.append(("chat", chat_id))
+            raise YtError("quotaExceeded", 403)
+        return super().chat_page(chat_id, token)
+
+
+def test_quota_refusal_while_recording_stops_all_calls_until_the_next_day(tmp_path):
+    yt = SpentChat({"@a": [detail("live_123456")]})
+    w = watcher(tmp_path, yt)
+    w.tick(at(0))
+    w.tick(at(30))
+    calls = len(yt.calls)
+    for t in (300, 600, 900):
+        w.tick(at(t))
+    assert len(yt.calls) == calls  # 上限と言われたら、その日はもう問い合わせない
+    assert ("live_123456", "quota", "") in rows(w)
+
+
+def test_quota_stopped_session_is_released_after_a_late_save(tmp_path, monkeypatch):
+    import chapterlens.chatlog as chatlog
+
+    real = chatlog.os.replace
+
+    def busy(src, dst):
+        if dst.name == "live_123456.json":
+            raise PermissionError(13, "busy")
+        return real(src, dst)
+
+    monkeypatch.setattr(chatlog.os, "replace", busy)
+    monkeypatch.setattr(chatlog.time, "sleep", lambda s: None)
+    yt = SpentChat({"@a": [detail("live_123456")]})
+    w = watcher(tmp_path, yt)
+    w.tick(at(0))
+    w.tick(at(30))
+    assert "live_123456" in w.sessions  # 書けるまでは持っておく
+    monkeypatch.setattr(chatlog.os, "replace", real)
+    w.tick(at(60))
+    assert "live_123456" not in w.sessions and (tmp_path / "live_123456.json").exists()
+    yt.n = 0
+    w.tick(at(86400))
+    assert ("live_123456", "recording", "") in rows(w)  # 翌日は再開する
+
+
+@pytest.mark.parametrize(
+    ("channels", "videos", "row"),
+    [(("@a",), [], ("", "@a")), ((), ["live_123456"], ("live_123456", ""))],
+)
+def test_waiting_for_the_daily_limit_is_visible_before_any_recording(tmp_path, channels, videos, row):
+    w = watcher(tmp_path, FakeYt({"@a": [detail("live_123456")]}), channels=channels, limit=0, videos=videos)
+    w.tick(at(0))
+    assert [(x["video_id"], x["channel"], x["state"]) for x in w.status()] == [(*row, "quota")]
+
+
+def test_pausing_at_the_limit_saves_what_was_counted(tmp_path):
+    yt = FakeYt({"@a": [detail("live_123456")]})
+    w = watcher(tmp_path, yt, limit=17)
+    for t in (0, 30, 60):
+        w.tick(at(t))
+    assert rows(w) == [("live_123456", "quota", "")]
+    saved = json.loads((tmp_path / "live_123456.json").read_text("utf-8"))["buckets"]
+    assert sum(saved.values()) == 2
