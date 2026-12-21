@@ -13,10 +13,11 @@ from .cli_tools import _load
 from .clipmatch import coverage, locate
 from .digest import select_digest, total_seconds
 from .export import ExportError
-from .review import build_items, matched_spans, render_html, score
+from .review import build_items, matched_spans, render_html, sample_spans, score
 
 SCHEMA = "chapterlens/review@1"
 TARGET_MIN = 15.0
+PER_METHOD = 20  # 採点する区間の数(方法ごと)
 
 
 def _error(message: str) -> int:
@@ -45,10 +46,13 @@ def _cmd_make(args: argparse.Namespace) -> int:
     if not ch4:
         return _error("字幕からダイジェストの区間を作れません(短すぎる・言葉が少ない)")
     methods = {"ch4": ch4, "random": matched_spans(ch4, duration, seed=video_id)}
-    items = build_items(methods)
+    if args.per_method < 1:
+        return _error("--per-method は 1 以上です")
+    sample = {k: sample_spans(v, args.per_method, seed=f"{video_id}:{k}") for k, v in methods.items()}
+    items = build_items(sample)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
-    doc = {"schema": SCHEMA, "video_id": video_id, "target_s": target, "duration_s": duration, "methods": methods, "items": items}
+    doc = {"schema": SCHEMA, "video_id": video_id, "target_s": target, "duration_s": duration, "methods": methods, "sample": sample, "items": items}
     (out / f"{video_id}.json").write_text(json.dumps(doc, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     (out / f"{video_id}.html").write_text(render_html(video_id, items), encoding="utf-8")
     minutes = sum(i["end_s"] - i["start_s"] for i in items) / 60
@@ -65,7 +69,7 @@ def _cmd_score(args: argparse.Namespace) -> int:
     print(f"{sheet['video_id']}: 採点 {len(answers)} / {len(ids)}")
     print("| 方法 | 当たり率 | 採点した分 / 全体(分) |")
     print("|---|---|---|")
-    for name, row in score(sheet["methods"], sheet["items"], answers).items():
+    for name, row in score(sheet.get("sample", sheet["methods"]), sheet["items"], answers).items():
         print(f"| {name} | {_percent(row['precision'])} | {row['rated_s'] / 60:.1f} / {row['total_s'] / 60:.1f} |")
     return 0
 
@@ -111,6 +115,7 @@ def register(sub) -> None:
     m.add_argument("captions", help="配信の字幕(.vtt / .srt / .json3)")
     m.add_argument("--video-id", required=True)
     m.add_argument("--target-minutes", type=float, default=TARGET_MIN, help="ダイジェストの目標の長さ(分)")
+    m.add_argument("--per-method", type=int, default=PER_METHOD, help="採点に出す区間の数(方法ごと)")
     m.add_argument("--duration", type=float, help="動画の長さ(秒)。省略すると字幕の終わり")
     m.add_argument("--out", required=True, help="書き出し先のフォルダ")
     m.set_defaults(func=_run, review_func=_cmd_make)

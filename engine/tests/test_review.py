@@ -2,7 +2,7 @@ import pytest
 from synth import make_video
 
 from chapterlens.digest import select_digest, total_seconds
-from chapterlens.review import build_items, matched_spans, render_html, score
+from chapterlens.review import build_items, matched_spans, render_html, sample_spans, score
 
 VID = "abcDEF12345"
 
@@ -70,3 +70,19 @@ def test_ch4_stays_within_20_percent_of_target_for_long_video():
     assert duration > 18000
     spans = select_digest(cues, ref, duration, ratio=900 / duration)
     assert 720 <= total_seconds(spans) <= 1080, total_seconds(spans)
+
+
+def test_sample_keeps_n_spans_in_time_order_and_is_repeatable():
+    spans = [span(i * 100, i * 100 + 20) for i in range(50)]
+    picked = sample_spans(spans, 20, seed="a")
+    assert len(picked) == 20 and picked == sorted(picked, key=lambda s: s["start_s"])
+    assert all(p in spans for p in picked)
+    assert picked == sample_spans(spans, 20, seed="a") != sample_spans(spans, 20, seed="b")
+    assert sample_spans(spans[:5], 20, seed="a") == spans[:5]  # 足りなければ全部
+
+
+def test_sheet_is_a_budget_choice_with_the_target_minutes():
+    items = build_items({"ch4": [span(0, 60), span(300, 360)], "random": [span(1000, 1120)]})
+    html = render_html(VID, items)
+    assert html.count('type="checkbox"') == len(items) and 'type="radio"' not in html
+    assert "目安 2 分" in html  # 全体 240 秒の半分

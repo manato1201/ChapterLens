@@ -31,6 +31,13 @@ def matched_spans(reference: list[dict], duration_s: float, seed) -> list[dict]:
     return out
 
 
+def sample_spans(spans: list[dict], n: int, seed) -> list[dict]:
+    """採点の手間を抑えるため、n 個だけ無作為に選ぶ(時刻順)。足りなければ全部。"""
+    if len(spans) <= n:
+        return list(spans)
+    return sorted(random.Random(seed).sample(spans, n), key=lambda s: s["start_s"])
+
+
 def build_items(methods: dict[str, list[dict]]) -> list[dict]:
     """方法ごとの区間をまとめて、重なりを 1 項目にした採点の単位(時刻順)。ID は時刻から作る。"""
     merged = _merge([(s["start_s"], s["end_s"]) for spans in methods.values() for s in spans])
@@ -70,29 +77,31 @@ _PAGE = """<!doctype html>
 body{font-family:system-ui,sans-serif;max-width:46rem;margin:0 auto;padding:1rem;line-height:1.6}
 li{display:flex;gap:1rem;flex-wrap:wrap;align-items:center;padding:.4rem 0;border-bottom:1px solid #ccc}
 ol{padding:0;list-style:none}label{cursor:pointer}textarea{width:100%;height:6rem}
+#count{position:sticky;top:0;background:Canvas;padding:.4rem 0;font-weight:bold}
 </style></head><body>
 <h1>採点 __ID__</h1>
-<p>リンクから区間の始まりを開き、終わりの時刻まで見て、「ダイジェストに入れる価値があるか」を選ぶ。分からないものは、選ばなくてよい(数えない)。選んだ内容は、このブラウザに残る。</p>
+<p>リンクから区間の始まりを開き、終わりの時刻まで見る。そのうえで、「15 分のダイジェストを作るなら入れたい」区間だけに、チェックを付ける。
+予算があるので、全部には付けられない。合計が目安 __TARGET__ 分に近づくまで、入れたい順に付ける(チェックの無い区間は「入れない」になる)。選んだ内容は、このブラウザに残る。</p>
 <p id="count" aria-live="polite"></p>
 <ol>__ROWS__</ol>
 <p><button id="save">結果を保存(ファイル)</button> <button id="copy">結果をコピー</button></p>
 <textarea id="out" readonly aria-label="結果の JSON"></textarea>
 <script>
-const VIDEO = __VIDEO__, KEY = "cl-review-" + VIDEO;
-let answers = {};
-try { answers = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) {}
-const inputs = [...document.querySelectorAll("input[type=radio]")];
-const json = () => JSON.stringify({ video_id: VIDEO, answers });
+const VIDEO = __VIDEO__, KEY = "cl-review2-" + VIDEO, TARGET = __TARGET__;
+let saved = {};
+try { saved = JSON.parse(localStorage.getItem(KEY)) || {}; } catch (e) {}
+const inputs = [...document.querySelectorAll("input[type=checkbox]")];
+const answers = () => Object.fromEntries(inputs.map((i) => [i.name, i.checked]));
+const json = () => JSON.stringify({ video_id: VIDEO, answers: answers() });
 function refresh() {
-  const ids = new Set(inputs.map((i) => i.name));
-  document.getElementById("count").textContent = "採点 " + Object.keys(answers).filter((k) => ids.has(k)).length + " / " + ids.size;
+  const secs = inputs.filter((i) => i.checked).reduce((n, i) => n + Number(i.dataset.s), 0);
+  document.getElementById("count").textContent = "選んだ合計 " + (secs / 60).toFixed(1) + " 分 / 目安 " + TARGET + " 分(" + inputs.filter((i) => i.checked).length + " / " + inputs.length + " 件)";
   document.getElementById("out").value = json();
 }
 for (const input of inputs) {
-  if (answers[input.name] === (input.value === "1")) input.checked = true;
+  input.checked = saved[input.name] === true;
   input.addEventListener("change", () => {
-    answers[input.name] = input.value === "1";
-    try { localStorage.setItem(KEY, JSON.stringify(answers)); } catch (e) {}
+    try { localStorage.setItem(KEY, JSON.stringify(answers())); } catch (e) {}
     refresh();
   });
 }
@@ -123,7 +132,13 @@ def render_html(video_id: str, items: list[dict]) -> str:
         rows.append(
             f'<li><a href="https://youtu.be/{video_id}?t={start}" target="clplayer">{hms(start)} 〜 {hms(end)}</a>'
             f"<span>約 {round(end - item['start_s'])} 秒</span>"
-            f'<label><input type="radio" name="{name}" value="1"> 価値あり</label>'
-            f'<label><input type="radio" name="{name}" value="0"> なし</label></li>'
+            f'<label><input type="checkbox" name="{name}" data-s="{round(end - item["start_s"])}"> 入れたい</label></li>'
         )
-    return _PAGE.replace("__ID__", video_id).replace("__VIDEO__", json.dumps(video_id)).replace("__ROWS__", "\n".join(rows))
+    total = sum(i["end_s"] - i["start_s"] for i in items)
+    target = max(1, round(total / 2 / 60))  # 全体の半分を選ぶ。無作為に選んでも、当たりは半々になる
+    return (
+        _PAGE.replace("__ID__", video_id)
+        .replace("__VIDEO__", json.dumps(video_id))
+        .replace("__TARGET__", str(target))
+        .replace("__ROWS__", "\n".join(rows))
+    )

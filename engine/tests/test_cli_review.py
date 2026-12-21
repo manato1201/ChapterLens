@@ -72,3 +72,17 @@ def test_clips_reports_coverage_and_positions_to_check(made, capsys):
 def test_missing_files_are_errors_not_tracebacks(tmp_path, capsys):
     assert main(["review", "score", str(tmp_path / "no.json"), str(tmp_path / "no.json")]) == 1
     assert "エラー" in capsys.readouterr().err
+
+
+def test_make_samples_the_spans_and_the_score_reads_the_sample(made, capsys):
+    tmp_path, captions, _ = made
+    out = tmp_path / "small"
+    assert main(["review", "make", captions, "--video-id", VID, "--target-minutes", "3", "--per-method", "4", "--out", str(out)]) == 0
+    capsys.readouterr()
+    data = json.loads((out / f"{VID}.json").read_text("utf-8"))
+    assert {k: len(v) for k, v in data["sample"].items()} == {"ch4": 4, "random": 4}
+    assert all(len(data["methods"][k]) >= 4 for k in data["methods"]) and len(data["items"]) <= 8
+    answers = tmp_path / "b.json"
+    answers.write_text(json.dumps({"video_id": VID, "answers": {i["id"]: False for i in data["items"]}}), encoding="utf-8")
+    assert main(["review", "score", str(out / f"{VID}.json"), str(answers)]) == 0
+    assert f"採点 {len(data['items'])} / {len(data['items'])}" in capsys.readouterr().out
